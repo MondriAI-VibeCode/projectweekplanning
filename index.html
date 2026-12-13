@@ -139,6 +139,35 @@
             flex: 1;
         }
 
+        /* Foutmeldingsbanner op het scherm */
+        #firebase-error-banner {
+            display: none;
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            border-left: 5px solid var(--mondriaan-red);
+            border-radius: var(--radius-md);
+            padding: 1.1rem 1.5rem;
+            margin-bottom: 1.5rem;
+            color: #991b1b;
+            box-shadow: var(--shadow-md);
+        }
+
+        #firebase-error-banner strong {
+            display: block;
+            font-size: 1rem;
+            margin-bottom: 0.25rem;
+            color: #7f1d1d;
+        }
+
+        #firebase-error-banner code {
+            display: inline-block;
+            background: #fee2e2;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.825rem;
+            margin-top: 4px;
+        }
+
         /* Dashboard (Admin) */
         #admin-panel { 
             display: none; 
@@ -802,6 +831,12 @@
 </header>
 
 <div class="container">
+    <!-- Foutmeldingsbanner bij verbindingsproblemen -->
+    <div id="firebase-error-banner">
+        <strong id="firebase-error-title">⚠️ Verbindingsprobleem met Firebase Database</strong>
+        <span id="firebase-error-text"></span>
+    </div>
+
     <!-- Banner voor 2e Beheerder (Redacteur / Alleen Omschrijving Bewerken) -->
     <div id="editor-panel" style="display:none;">
         <div class="editor-banner">
@@ -1080,10 +1115,19 @@
 
 <a class="admin-trigger" onclick="window.login()">⚙️ Beheer</a>
 
-<!-- Firebase SDK Integratie -->
+<!-- Controle op lokaal openen (file://) vóórdat ES modules laden -->
+<script>
+    if (window.location.protocol === 'file:') {
+        const banner = document.getElementById('firebase-error-banner');
+        const text = document.getElementById('firebase-error-text');
+        banner.style.display = 'block';
+        text.innerHTML = 'Je hebt dit bestand rechtstreeks vanaf je computer geopend (<code>file://</code>). Moderne browsers blokkeren dan de verbinding met Firebase. Upload het bestand naar je website (GitHub Pages, Netlify of eigen hosting) en open het via <code>https://</code>.';
+    }
+</script>
+
+<!-- Firebase SDK Integratie (Stabiele versie 10.14.1) -->
 <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
-    import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-analytics.js";
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
     import { 
         getFirestore, 
         doc, 
@@ -1094,7 +1138,21 @@
         updateDoc, 
         deleteDoc,
         writeBatch
-    } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+    } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+    function showConnectionError(context, error) {
+        console.error(`Firebase fout (${context}):`, error);
+        const banner = document.getElementById('firebase-error-banner');
+        const text = document.getElementById('firebase-error-text');
+        banner.style.display = 'block';
+        text.innerHTML = `Kan geen gegevens ophalen of opslaan bij <strong>${context}</strong>.<br><code>${error.code || 'FOUT'}: ${error.message}</code>`;
+    }
+
+    function hideConnectionError() {
+        if (window.location.protocol !== 'file:') {
+            document.getElementById('firebase-error-banner').style.display = 'none';
+        }
+    }
 
     const firebaseConfig = {
         apiKey: "AIzaSyBHhmtq1uyqyFtElt4Q3xxocQmQn7xrZfs",
@@ -1106,14 +1164,18 @@
         measurementId: "G-016J33NSE4"
     };
 
-    const app = initializeApp(firebaseConfig);
-    const analytics = getAnalytics(app);
-    const dbFS = getFirestore(app);
+    let app, dbFS;
+    try {
+        app = initializeApp(firebaseConfig);
+        dbFS = getFirestore(app);
+    } catch (initErr) {
+        showConnectionError("Initialisatie", initErr);
+    }
 
     // Officieel SVG Weblogo van ROC Mondriaan
-    const MONDRIAAN_SVG_LOGO = "./logo.png";
+    const MONDRIAAN_SVG_LOGO = "https://www.rocmondriaan.nl/themes/custom/rocmondriaan/logo.svg";
 
-    // Globale applicatiestaat
+    // Globale applicatiestaat (lokale fallback alleen voor weergave, wordt NOOIT automatisch weggeschreven)
     let db = {
         weeks: 4,
         classes: ['MD1A', 'MD1B', 'SPORT1'],
@@ -1138,42 +1200,50 @@
         return (a.tijd || '').localeCompare(b.tijd || '') || (a.naam || '').localeCompare(b.naam || '');
     }
 
-    // Synchroniseer Algemene Instellingen realtime vanuit Firestore
-    onSnapshot(doc(dbFS, "settings", "global"), (docSnap) => {
-        if (docSnap.exists()) {
-            const data = docSnap.data();
-            db.weeks = data.weeks || 4;
-            db.classes = data.classes || ['MD1A', 'MD1B', 'SPORT1'];
-            db.weekDates = data.weekDates || {};
-            db.logo = data.logo || '';
-            db.password = data.password || '4321';
-            db.editorPassword = data.editorPassword || '1234';
-        } else {
-            setDoc(doc(dbFS, "settings", "global"), {
-                weeks: db.weeks,
-                classes: db.classes,
-                weekDates: db.weekDates,
-                logo: db.logo,
-                password: db.password,
-                editorPassword: db.editorPassword
-            });
-        }
-        initUI();
-    });
+    // Synchroniseer Algemene Instellingen realtime vanuit Firestore (ZONDER automatisch terugschrijven bij missend document)
+    if (dbFS) {
+        onSnapshot(
+            doc(dbFS, "settings", "global"),
+            (docSnap) => {
+                hideConnectionError();
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    if (data.weeks !== undefined) db.weeks = data.weeks;
+                    if (Array.isArray(data.classes)) db.classes = data.classes;
+                    if (data.weekDates && typeof data.weekDates === 'object') db.weekDates = data.weekDates;
+                    if (data.logo !== undefined) db.logo = data.logo;
+                    if (data.password) db.password = data.password;
+                    if (data.editorPassword) db.editorPassword = data.editorPassword;
+                }
+                initUI();
+            },
+            (error) => {
+                showConnectionError("Instellingen ophalen (settings/global)", error);
+                initUI();
+            }
+        );
 
-    // Synchroniseer Projecten realtime vanuit Firestore
-    onSnapshot(collection(dbFS, "projects"), (querySnapshot) => {
-        const projectsArr = [];
-        querySnapshot.forEach((doc) => {
-            projectsArr.push({ id: doc.id, ...doc.data() });
-        });
-        db.projects = projectsArr;
-        
-        renderWeeks();
-        if (activeWeekModal !== null && document.getElementById('agenda-modal').style.display === 'block') {
-            openAgenda(activeWeekModal);
-        }
-    });
+        // Synchroniseer Projecten realtime vanuit Firestore
+        onSnapshot(
+            collection(dbFS, "projects"),
+            (querySnapshot) => {
+                hideConnectionError();
+                const projectsArr = [];
+                querySnapshot.forEach((docItem) => {
+                    projectsArr.push({ id: docItem.id, ...docItem.data() });
+                });
+                db.projects = projectsArr;
+                
+                renderWeeks();
+                if (activeWeekModal !== null && document.getElementById('agenda-modal').style.display === 'block') {
+                    openAgenda(activeWeekModal);
+                }
+            },
+            (error) => {
+                showConnectionError("Projecten ophalen (projects)", error);
+            }
+        );
+    }
 
     function initUI() {
         renderWeeks();
@@ -1255,11 +1325,12 @@
     }
 
     async function saveGlobal() {
+        if (userRole !== 'ADMIN') return;
         const newWeeks = parseInt(document.getElementById('cfg-weeks').value) || 4;
         const newClasses = document.getElementById('cfg-classes').value.split(',').map(s => s.trim()).filter(Boolean);
         const newLogo = document.getElementById('cfg-logo').value.trim();
-        const newPassword = document.getElementById('cfg-password').value || '4321';
-        const newEditorPassword = document.getElementById('cfg-editor-password').value || '1234';
+        const newPassword = document.getElementById('cfg-password').value.trim() || '4321';
+        const newEditorPassword = document.getElementById('cfg-editor-password').value.trim() || '1234';
 
         if (newPassword === newEditorPassword) {
             alert("Waarschuwing: Het wachtwoord voor de hoofdbeheerder en de 2e beheerder moeten verschillend zijn.");
@@ -1277,22 +1348,33 @@
             }, { merge: true });
             alert("Instellingen opgeslagen in Firestore!");
         } catch (e) {
+            showConnectionError("Instellingen opslaan", e);
             alert("Fout bij opslaan: " + e.message);
         }
     }
 
     async function saveWeekDate(weekNum, val) {
+        if (userRole !== 'ADMIN') return;
         db.weekDates[weekNum] = val;
-        await setDoc(doc(dbFS, "settings", "global"), {
-            weekDates: db.weekDates
-        }, { merge: true });
+        try {
+            await setDoc(doc(dbFS, "settings", "global"), {
+                weekDates: db.weekDates
+            }, { merge: true });
+        } catch (e) {
+            showConnectionError("Weekdatum opslaan", e);
+        }
     }
 
     async function updateLogo(val) {
+        if (userRole !== 'ADMIN') return;
         db.logo = val.trim();
-        await setDoc(doc(dbFS, "settings", "global"), {
-            logo: db.logo
-        }, { merge: true });
+        try {
+            await setDoc(doc(dbFS, "settings", "global"), {
+                logo: db.logo
+            }, { merge: true });
+        } catch (e) {
+            showConnectionError("Logo opslaan", e);
+        }
     }
 
     // INLOGGEN VOOR HOOFDBEHEERDER EN 2E BEHEERDER
@@ -1353,6 +1435,7 @@
             closeModal('editor-desc-modal');
             alert("✅ De projectomschrijving is succesvol bijgewerkt!");
         } catch (err) {
+            showConnectionError("Omschrijving opslaan", err);
             alert("Fout bij opslaan van de omschrijving: " + err.message);
         }
     }
@@ -1384,13 +1467,13 @@
             if (id) {
                 await updateDoc(doc(dbFS, "projects", id), projectData);
             } else {
-                // Geef nieuw project een order-positie onderaan de gekozen dag
                 const dayProjects = db.projects.filter(p => p.week === weekVal && p.dag === dagVal);
                 projectData.order = dayProjects.length;
                 await addDoc(collection(dbFS, "projects"), projectData);
             }
             resetForm();
         } catch (e) {
+            showConnectionError("Project opslaan", e);
             alert("Fout bij opslaan van project: " + e.message);
         }
     }
@@ -1439,6 +1522,7 @@
         try {
             await updateDoc(doc(dbFS, "projects", id), { isConcept: newStatus });
         } catch (err) {
+            showConnectionError("Status wijzigen", err);
             alert("Fout bij wijzigen van status: " + err.message);
         }
     }
@@ -1461,6 +1545,7 @@
                 await batch.commit();
                 alert(`Succesvol ${concepts.length} concepten definitief gepubliceerd!`);
             } catch (err) {
+                showConnectionError("Concepten publiceren", err);
                 alert("Fout bij publiceren van concepten: " + err.message);
             }
         }
@@ -1473,6 +1558,7 @@
             try {
                 await deleteDoc(doc(dbFS, "projects", id));
             } catch (err) {
+                showConnectionError("Project verwijderen", err);
                 alert("Fout bij verwijderen: " + err.message);
             }
         }
@@ -1505,7 +1591,6 @@
         if (!targetProj) return;
 
         const filter = document.getElementById('student-filter').value;
-        // Haal alle zichtbare projecten op die dag op, gesorteerd op huidige volgorde
         const dayProjects = db.projects
             .filter(p => p.week === targetProj.week && p.dag === targetProj.dag)
             .filter(p => filter === 'ALL' || !p.classes || p.classes.length === 0 || p.classes.includes(filter))
@@ -1517,12 +1602,10 @@
         const swapIndex = currentIndex + direction;
         if (swapIndex < 0 || swapIndex >= dayProjects.length) return;
 
-        // Wissel de twee items om in de array
         const temp = dayProjects[currentIndex];
         dayProjects[currentIndex] = dayProjects[swapIndex];
         dayProjects[swapIndex] = temp;
 
-        // Schrijf de nieuwe order-indexen weg in één batch
         try {
             const batch = writeBatch(dbFS);
             dayProjects.forEach((proj, idx) => {
@@ -1530,6 +1613,7 @@
             });
             await batch.commit();
         } catch (err) {
+            showConnectionError("Volgorde opslaan", err);
             alert("Fout bij verplaatsen van project: " + err.message);
         }
     }
@@ -1575,12 +1659,10 @@
         const sourceDay = draggedProj.dag;
         const week = activeWeekModal;
 
-        // Haal projecten van de doeldag op (zonder het versleepte item)
         const targetDayProjects = db.projects
             .filter(p => p.week === week && p.dag === targetDay && p.id !== draggedProjectId)
             .sort(sortDayProjects);
 
-        // Bepaal op welke positie het versleepte item ingevoegd moet worden
         if (targetBeforeProjectId) {
             const insertIdx = targetDayProjects.findIndex(p => p.id === targetBeforeProjectId);
             if (insertIdx !== -1) {
@@ -1595,7 +1677,6 @@
         try {
             const batch = writeBatch(dbFS);
 
-            // Werk de dag en nieuwe volgorde bij voor alle items op de doeldag
             targetDayProjects.forEach((proj, idx) => {
                 batch.update(doc(dbFS, "projects", proj.id), {
                     dag: targetDay,
@@ -1603,7 +1684,6 @@
                 });
             });
 
-            // Als het item van een andere dag kwam, hernummer ook de overgebleven items op de brondag
             if (sourceDay !== targetDay) {
                 const sourceDayProjects = db.projects
                     .filter(p => p.week === week && p.dag === sourceDay && p.id !== draggedProjectId)
@@ -1615,11 +1695,11 @@
 
             await batch.commit();
         } catch (err) {
+            showConnectionError("Project verplaatsen", err);
             alert("Fout bij verplaatsen van project: " + err.message);
         }
     }
 
-    // Initialiseer drop-zones op de 5 dagkolommen
     function setupAgendaDropZones() {
         document.querySelectorAll('.day-col').forEach(col => {
             const dayIdx = parseInt(col.getAttribute('data-day'));
@@ -1643,7 +1723,7 @@
         });
     }
 
-    // EXPORTEER ALLE PROJECTEN NAAR EXCEL BACK-UP (1-OP-1 HERIMPORTEERBAAR)
+    // EXPORTEER ALLE PROJECTEN NAAR EXCEL BACK-UP
     function exportToExcel() {
         if (userRole !== 'ADMIN') return;
 
@@ -1654,14 +1734,12 @@
 
         const dagenNamen = ['Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag'];
 
-        // Sorteer projecten chronologisch op Week, Dag en eigen ingestelde volgorde
         const sortedProjects = [...db.projects].sort((a, b) => {
             if (a.week !== b.week) return a.week - b.week;
             if (a.dag !== b.dag) return a.dag - b.dag;
             return sortDayProjects(a, b);
         });
 
-        // Zet data om naar exact dezelfde kolomnamen als de import verwacht
         const mapProjectToRow = (p) => ({
             'Week': p.week,
             'Dag': dagenNamen[p.dag] || 'Maandag',
@@ -1681,7 +1759,6 @@
 
         const wb = XLSX.utils.book_new();
 
-        // Tabblad 1: Alle projecten samen (handig voor volledige restore)
         const allRows = sortedProjects.map(mapProjectToRow);
         const wsAll = XLSX.utils.json_to_sheet(allRows);
         
@@ -1703,7 +1780,6 @@
         ];
         XLSX.utils.book_append_sheet(wb, wsAll, "Alle Projecten");
 
-        // Extra tabbladen per week
         const uniqueWeeks = [...new Set(sortedProjects.map(p => p.week))].sort((a, b) => a - b);
         uniqueWeeks.forEach(w => {
             const weekRows = sortedProjects.filter(p => p.week === w).map(mapProjectToRow);
@@ -1758,7 +1834,7 @@
         reader.readAsArrayBuffer(file);
     }
 
-    // IMPORTEER EXCEL (MET SPECIFIEKE WEEK WISSEN & GOEDKEUREN CODE)
+    // IMPORTEER EXCEL
     async function importExcel() {
         if (userRole !== 'ADMIN') return;
         const fileInput = document.getElementById('excel-file-input');
@@ -1992,6 +2068,7 @@
             currentLoadedWorkbook = null;
 
         } catch (err) {
+            showConnectionError("Excel import", err);
             alert("Fout bij het verwerken van het Excel-bestand: " + err.message);
         }
     }
@@ -2013,7 +2090,6 @@
             const col = document.getElementById('day-' + i);
             col.innerHTML = '';
 
-            // Filter en sorteer de projecten van deze dag op ingestelde volgorde
             const dayProjects = db.projects
                 .filter(p => p.week == w && p.dag == i)
                 .filter(p => isPrivileged || !p.isConcept)
@@ -2052,7 +2128,6 @@
                 div.className = `project-stub ${p.choice ? 'is-choice' : ''} ${p.isConcept ? 'is-concept' : ''}`;
                 div.onclick = () => showDetail(p);
 
-                // Drag & Drop alleen actief voor Hoofdbeheerder
                 if (userRole === 'ADMIN') {
                     div.setAttribute('draggable', 'true');
                     div.ondragstart = (e) => handleDragStart(e, p.id);
